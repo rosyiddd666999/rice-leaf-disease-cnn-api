@@ -10,7 +10,7 @@ load_dotenv()
 
 MODEL_PATH = os.getenv("MODEL_PATH", "MobileNetV2_RiceLeaf.onnx")
 MODEL_URL = os.getenv("MODEL_URL")
-CLASS_NAMES = ["brown_spot", "healthy", "leaf_blast", "rice_hispa", "sheath_blight", "tungro"]
+CLASS_NAMES = ["brown_spot", "healthy", "leaf_blast", "rice_hispa", "sheath_blight", "tungro", "unknown"]
 
 _session = None
 
@@ -36,6 +36,11 @@ def predict_image(image_bytes: bytes) -> dict:
     input_name = session.get_inputs()[0].name
     predictions = session.run(None, {input_name: img_array})[0]
     idx = np.argmax(predictions[0])
+
+    print(f"[DEBUG] predictions shape: {predictions.shape}")
+    print(f"[DEBUG] predictions[0]: {predictions[0]}")
+    print(f"[DEBUG] idx: {np.argmax(predictions[0])}")
+    print(f"[DEBUG] CLASS_NAMES length: {len(CLASS_NAMES)}")
 
     return {
         "predicted_class": CLASS_NAMES[idx],
