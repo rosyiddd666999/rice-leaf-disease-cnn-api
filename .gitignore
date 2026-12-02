@@ -1,7 +1,11 @@
 __pycache__/
 *.pyc
 *.h5
+*.onnx
+*.keras
 .env
 venv/
 .venv/
- 
+.pytest_cache/
+.coverage
+htmlcov/
