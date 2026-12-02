@@ -22,8 +22,6 @@ class Settings(BaseSettings):
     api_key: str = Field(..., min_length=1)
     cors_origins: str = "*"
 
-    cpanel_upload_url: str = ""
-    cpanel_upload_timeout: int = 15
     storage_base_url: str = ""
 
     model_path: str = "MobileNetV2_RiceLeaf.onnx"
@@ -34,10 +32,19 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.1-flash-lite-preview"
 
     db_host: str | None = None
+    db_port: int = 5432
     db_user: str | None = None
     db_password: str | None = None
     db_name: str | None = None
     db_connect_timeout: int = 10
+
+    minio_endpoint: str = "storage-minio:9000"
+    minio_bucket: str = "rld-storage"
+    minio_access_key: str | None = None
+    minio_secret_key: str | None = None
+    minio_region: str = "us-east-1"
+    minio_secure: bool = False
+    minio_timeout: int = 10
 
     max_upload_bytes: int = 5 * 1024 * 1024
     allowed_image_types: str = "image/jpeg,image/png,image/webp"
@@ -53,7 +60,13 @@ class Settings(BaseSettings):
     def normalize_log_level(cls, value: str) -> str:
         return value.upper()
 
-    @field_validator("max_upload_bytes", "rate_limit_requests", "rate_limit_window_seconds")
+    @field_validator(
+        "max_upload_bytes",
+        "rate_limit_requests",
+        "rate_limit_window_seconds",
+        "db_port",
+        "minio_timeout",
+    )
     @classmethod
     def must_be_positive(cls, value: int) -> int:
         if value <= 0:

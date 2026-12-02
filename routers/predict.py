@@ -10,10 +10,15 @@ from models import PredictionForm, PredictionResponse
 from services.ai_engine import predict_image
 from services.database import get_or_create_user, save_prediction
 from services.gemini_logic import get_rice_feedback
-from services.storage import sanitize_filename, upload_to_cpanel
+from services.storage import sanitize_filename, upload_to_minio
 
 logger = get_logger(__name__)
 router = APIRouter(tags=["predict"])
+
+UNKNOWN_FEEDBACK = (
+    "Maaf, sistem tidak mendeteksi bahwa ini adalah daun padi. "
+    "Mohon periksa kembali foto yang diunggah."
+)
 
 
 @router.post("/predict", response_model=PredictionResponse)
@@ -34,6 +39,28 @@ async def predict(
         logger.exception("Prediksi model gagal")
         raise HTTPException(status_code=500, detail="Gagal memproses gambar.")
 
+    safe_name = sanitize_filename(file.filename)
+    try:
+        image_name = await asyncio.to_thread(
+            upload_to_minio,
+            safe_name,
+            content,
+            file.content_type,
+        )
+    except Exception:
+        logger.exception("Upload gambar gagal, memakai nama file asli")
+        image_name = safe_name
+
+    image_url = f"{settings.storage_base_url}/{image_name}"
+    PREDICTIONS.labels(predicted_class=result["predicted_class"]).inc()
+
+    if result["predicted_class"] == "unknown":
+        return {
+            **result,
+            "feedback": UNKNOWN_FEEDBACK,
+            "image_url": image_url,
+        }
+
     try:
         feedback_task = asyncio.to_thread(get_rice_feedback, result["predicted_class"])
         user_task = asyncio.to_thread(
@@ -47,18 +74,6 @@ async def predict(
             detail="Gagal memproses prediksi atau data pengguna.",
         )
 
-    safe_name = sanitize_filename(file.filename)
-    try:
-        image_name = await asyncio.to_thread(
-            upload_to_cpanel,
-            safe_name,
-            content,
-            file.content_type,
-        )
-    except Exception:
-        logger.exception("Upload gambar gagal, memakai nama file asli")
-        image_name = safe_name
-
     try:
         await asyncio.to_thread(
             save_prediction,
@@ -67,14 +82,14 @@ async def predict(
             result,
             feedback,
             form.alamat,
+            form.latitude,
+            form.longitude,
         )
     except Exception:
         logger.exception("Gagal menyimpan history ke database")
 
-    PREDICTIONS.labels(predicted_class=result["predicted_class"]).inc()
-
     return {
         **result,
         "feedback": feedback,
-        "image_url": f"{settings.storage_base_url}/{image_name}",
+        "image_url": image_url,
     }

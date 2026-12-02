@@ -11,5 +11,5 @@ typing-extensions==4.15.0
 onnxruntime==1.21.0
 prometheus-client==0.20.0
 google-generativeai
-mysql-connector-python
+psycopg2-binary==2.9.9
 requests==2.34.2

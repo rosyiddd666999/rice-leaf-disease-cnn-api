@@ -12,6 +12,7 @@ WORKDIR /app
 # Menginstal dependensi sistem jika proyek membutuhkan library tambahan (misalnya untuk OpenCV/image processing jika ada)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    curl \
     libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -24,6 +25,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Menyalin seluruh kode proyek ke dalam direktori kerja kontainer
 COPY . .
+
+# Unduh model ONNX saat build jika belum ada di build context.
+ARG MODEL_URL="https://huggingface.co/roosyid66/rice-leaf-model/resolve/main/MobileNetV2_RiceLeaf.onnx"
+RUN if [ ! -f MobileNetV2_RiceLeaf.onnx ] && [ -n "$MODEL_URL" ]; then \
+        curl -L "$MODEL_URL" -o MobileNetV2_RiceLeaf.onnx; \
+    fi
 
 # Menentukan port yang akan digunakan di dalam kontainer (ganti jika Anda menggunakan port lain selain 8000)
 EXPOSE 8000

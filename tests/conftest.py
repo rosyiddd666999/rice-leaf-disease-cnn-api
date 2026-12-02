@@ -24,11 +24,15 @@ def make_settings(**overrides) -> Settings:
         "preload_model": False,
         "rate_limit_enabled": False,
         "storage_base_url": "https://storage.test/uploads",
-        "cpanel_upload_url": "https://cpanel.test/upload.php",
         "db_host": "db.test",
+        "db_port": 5432,
         "db_user": "user",
         "db_password": "pass",
         "db_name": "padicare",
+        "minio_endpoint": "minio.test:9000",
+        "minio_bucket": "rld-storage",
+        "minio_access_key": "access",
+        "minio_secret_key": "secret",
     }
     values.update(overrides)
     return Settings(**values)
@@ -103,6 +107,6 @@ def predict_mocks(monkeypatch):
     monkeypatch.setattr("routers.predict.predict_image", fake_predict)
     monkeypatch.setattr("routers.predict.get_rice_feedback", lambda cls: "Saran teknis.")
     monkeypatch.setattr("routers.predict.get_or_create_user", lambda gid, email, name: 7)
-    monkeypatch.setattr("routers.predict.upload_to_cpanel", fake_upload)
+    monkeypatch.setattr("routers.predict.upload_to_minio", fake_upload)
     monkeypatch.setattr("routers.predict.save_prediction", fake_save)
     return calls

@@ -26,7 +26,7 @@ def test_upload_failure_is_non_fatal(client, predict_payload, image_file, predic
     def boom(*args, **kwargs):
         raise RuntimeError("cpanel down")
 
-    monkeypatch.setattr("routers.predict.upload_to_cpanel", boom)
+    monkeypatch.setattr("routers.predict.upload_to_minio", boom)
 
     response = _post_predict(client, predict_payload, image_file)
 
@@ -76,3 +76,22 @@ def test_upload_uses_sanitized_filename(client, predict_payload, predict_mocks):
 
     assert response.status_code == 200
     assert predict_mocks["uploads"][0][0] == "evil_name.png"
+
+
+def test_unknown_class_returns_early_without_saving(client, predict_payload, image_file, predict_mocks, monkeypatch):
+    monkeypatch.setattr(
+        "routers.predict.predict_image",
+        lambda content: {
+            "predicted_class": "unknown",
+            "confidence": 40.0,
+            "all_probabilities": {"unknown": 40.0},
+        },
+    )
+
+    response = _post_predict(client, predict_payload, image_file)
+
+    assert response.status_code == 200
+    assert response.json()["predicted_class"] == "unknown"
+    assert "tidak mendeteksi" in response.json()["feedback"]
+    assert predict_mocks["saved"] == []
+    assert predict_mocks["uploads"]

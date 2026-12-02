@@ -9,7 +9,7 @@ from core.errors import register_exception_handlers
 from core.logging import configure_logging, get_logger
 from core.middleware import RequestContextMiddleware
 from core.rate_limit import RateLimiter, RateLimitMiddleware
-from routers import health, history, predict
+from routers import health, history, predict, profile
 from services.ai_engine import get_model
 
 logger = get_logger(__name__)
@@ -58,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(predict.router)
     app.include_router(history.router)
+    app.include_router(profile.router)
 
     return app
 

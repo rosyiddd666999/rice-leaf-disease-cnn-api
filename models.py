@@ -8,6 +8,21 @@ class PredictionForm(BaseModel):
     email: EmailStr
     name: str = Field(min_length=1, max_length=255)
     alamat: Optional[str] = Field(default=None, max_length=500)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+
+class AuthForm(BaseModel):
+    google_id: str = Field(min_length=1, max_length=255)
+    email: EmailStr
+    name: str = Field(min_length=1, max_length=255)
+
+
+class ProfileUpdateForm(BaseModel):
+    google_id: str = Field(min_length=1, max_length=255)
+    alamat: Optional[str] = Field(default=None, max_length=500)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 
 class PredictionResponse(BaseModel):
@@ -27,7 +42,18 @@ class HistoryItem(BaseModel):
     confidence: float
     feedback: str
     alamat: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     created_at: str
+
+
+class ProfileResponse(BaseModel):
+    id: int
+    name: str
+    email: str
+    alamat: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 
 class HealthResponse(BaseModel):

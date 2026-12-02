@@ -9,7 +9,15 @@ from PIL import Image
 
 from config import get_settings
 
-CLASS_NAMES = ["brown_spot", "healthy", "leaf_blast", "rice_hispa", "sheath_blight", "tungro"]
+CLASS_NAMES = [
+    "brown_spot",
+    "healthy",
+    "leaf_blast",
+    "rice_hispa",
+    "sheath_blight",
+    "tungro",
+    "unknown",
+]
 
 _session = None
 _lock = threading.Lock()

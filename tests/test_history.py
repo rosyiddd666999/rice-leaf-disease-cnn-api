@@ -13,6 +13,8 @@ def _row():
         "confidence": 91.5,
         "feedback": "Saran teknis.",
         "alamat": "Sleman",
+        "latitude": -7.7956,
+        "longitude": 110.3695,
         "created_at": datetime(2026, 1, 2, 3, 4, 5),
     }
 
@@ -33,6 +35,8 @@ def test_history_maps_rows(client, monkeypatch):
             "confidence": 91.5,
             "feedback": "Saran teknis.",
             "alamat": "Sleman",
+            "latitude": -7.7956,
+            "longitude": 110.3695,
             "created_at": "2026-01-02 03:04:05",
         }
     ]

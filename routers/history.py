@@ -35,6 +35,8 @@ async def get_history(
             "confidence": row["confidence"],
             "feedback": row["feedback"],
             "alamat": row["alamat"],
+            "latitude": row["latitude"],
+            "longitude": row["longitude"],
             "created_at": str(row["created_at"]),
         }
         for row in rows

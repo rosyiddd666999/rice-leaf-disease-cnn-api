@@ -1,12 +1,12 @@
 # Rice Leaf Disease CNN API
 
-FastAPI backend for rice-leaf disease prediction. It runs an ONNX image classifier, generates treatment advice with Gemini, uploads images to cPanel storage, and stores prediction history in MySQL.
+FastAPI backend for rice-leaf disease prediction. It runs an ONNX image classifier, generates treatment advice with Gemini, uploads images to MinIO, and stores users and prediction history in PostgreSQL.
 
 Repository: `rld_api`
 
 ## Overview
 
-This service is a small Backend-for-Frontend (BFF) used by the PadiCare client. It exposes a protected prediction endpoint, a prediction history endpoint, and public health/observability endpoints.
+This service is a small Backend-for-Frontend (BFF) used by the PadiCare client. It exposes protected prediction, authentication, profile, and history endpoints, plus public health/observability endpoints.
 
 Key behavior:
 
@@ -17,16 +17,17 @@ Key behavior:
 
 ## Features
 
-- Rice-leaf disease classification with 6 classes.
+- Rice-leaf disease classification with 7 classes (including `unknown`).
 - Multipart image upload with MIME, size, and integrity validation.
 - Pydantic request/response validation.
 - API-key authentication via `X-API-Key`.
+- Google-based user creation, profile read/update, and location fields.
 - In-memory sliding-window rate limiting.
 - JSON structured logging with request IDs.
 - Prometheus metrics at `/metrics`.
 - Liveness (`/health`) and readiness (`/ready`) probes.
-- MySQL-backed prediction history.
-- cPanel image upload with filename sanitization.
+- PostgreSQL-backed users and prediction history.
+- MinIO (S3-compatible) image upload with filename sanitization.
 - Full test suite with mocked external services.
 
 ## Tech Stack
@@ -39,8 +40,8 @@ Key behavior:
 | Inference | ONNX Runtime |
 | Image processing | Pillow |
 | Advice generation | Google Generative AI (Gemini) |
-| Database | MySQL (`mysql-connector-python`) |
-| Upload | cPanel HTTP endpoint (`requests`) |
+| Database | PostgreSQL (`psycopg2`) |
+| Storage | MinIO / S3-compatible |
 | Metrics | prometheus-client |
 | Tests | pytest + FastAPI TestClient |
 
@@ -62,16 +63,18 @@ Key behavior:
 ├── routers/
 │   ├── health.py           # /, /health, /ready, /metrics
 │   ├── predict.py          # POST /predict
-│   └── history.py          # GET /history
+│   ├── history.py          # GET /history
+│   └── profile.py          # /auth, GET /profile, POST /profile
 ├── services/
 │   ├── ai_engine.py        # ONNX model loading and inference
-│   ├── database.py         # MySQL queries
+│   ├── database.py         # PostgreSQL queries
 │   ├── gemini_logic.py     # Gemini advice
-│   └── storage.py          # cPanel upload
+│   └── storage.py          # MinIO upload (AWS Signature V4)
 ├── tests/                  # pytest suite
 ├── requirements.txt        # Runtime dependencies
 ├── requirements-dev.txt    # Runtime + test dependencies
 ├── Dockerfile
+├── docker-compose.yml
 ├── railway.toml
 └── pytest.ini
 ```
@@ -79,7 +82,8 @@ Key behavior:
 ## Requirements
 
 - Python 3.11 or newer.
-- MySQL database with the `users` and `history_prediksi` tables.
+- PostgreSQL with the `users` and `history_prediksi` tables.
+- MinIO or any S3-compatible storage.
 - An ONNX model file, or a reachable `MODEL_URL` to download it.
 - Optional: a Gemini API key for generated treatment advice.
 
@@ -87,7 +91,7 @@ Key behavior:
 
 ```bash
 cp .env.example .env
-# Edit .env and set at least API_KEY. Set DB_*, GEMINI_API_KEY, and model settings for full functionality.
+# Edit .env and set at least API_KEY. Set DB_*, MINIO_*, GEMINI_API_KEY, and model settings for full functionality.
 
 python -m venv .venv
 source .venv/bin/activate
@@ -112,19 +116,25 @@ pip install -r requirements.txt
 | `DEBUG` | No | `false` | FastAPI debug mode. |
 | `LOG_LEVEL` | No | `INFO` | Root log level. |
 | `CORS_ORIGINS` | No | `*` | `*` or a comma-separated list of allowed origins. |
-| `CPANEL_UPLOAD_URL` | No | empty | cPanel upload endpoint. Upload is skipped if empty. |
-| `CPANEL_UPLOAD_TIMEOUT` | No | `15` | Upload timeout in seconds. |
 | `STORAGE_BASE_URL` | No | empty | Public base URL used to build `image_url`. |
 | `MODEL_PATH` | No | `MobileNetV2_RiceLeaf.onnx` | Local model path. |
 | `MODEL_URL` | No | empty | Download URL used when `MODEL_PATH` does not exist. |
 | `PRELOAD_MODEL` | No | `true` | Load the model during application startup. |
 | `GEMINI_API_KEY` | No | empty | Gemini API key. Without it, fallback advice is returned. |
 | `GEMINI_MODEL` | No | `gemini-3.1-flash-lite-preview` | Gemini model name. |
-| `DB_HOST` | No | empty | MySQL host. |
-| `DB_USER` | No | empty | MySQL user. |
-| `DB_PASSWORD` | No | empty | MySQL password. |
-| `DB_NAME` | No | empty | MySQL database name. |
-| `DB_CONNECT_TIMEOUT` | No | `10` | MySQL connection timeout in seconds. |
+| `DB_HOST` | No | empty | PostgreSQL host. |
+| `DB_PORT` | No | `5432` | PostgreSQL port. |
+| `DB_USER` | No | empty | PostgreSQL user. |
+| `DB_PASSWORD` | No | empty | PostgreSQL password. |
+| `DB_NAME` | No | empty | PostgreSQL database name. |
+| `DB_CONNECT_TIMEOUT` | No | `10` | PostgreSQL connection timeout in seconds. |
+| `MINIO_ENDPOINT` | No | `storage-minio:9000` | MinIO host and port. |
+| `MINIO_BUCKET` | No | `rld-storage` | MinIO bucket name. |
+| `MINIO_ACCESS_KEY` | No | empty | MinIO access key. Upload is skipped if empty. |
+| `MINIO_SECRET_KEY` | No | empty | MinIO secret key. Upload is skipped if empty. |
+| `MINIO_REGION` | No | `us-east-1` | MinIO/S3 signing region. |
+| `MINIO_SECURE` | No | `false` | Use HTTPS for MinIO when `true`. |
+| `MINIO_TIMEOUT` | No | `10` | MinIO upload timeout in seconds. |
 | `MAX_UPLOAD_BYTES` | No | `5242880` | Maximum image size (5 MB). |
 | `ALLOWED_IMAGE_TYPES` | No | `image/jpeg,image/png,image/webp` | Accepted MIME types. |
 | `RATE_LIMIT_ENABLED` | No | `true` | Enable or disable rate limiting. |
@@ -155,46 +165,60 @@ docker build -t rice-leaf-api .
 docker run --env-file .env -p 8000:8000 rice-leaf-api
 ```
 
-The container exposes port `8000` and includes a healthcheck against `/health`.
+The Dockerfile downloads the ONNX model during build using the `MODEL_URL` build argument when the model is not present in the build context. The container exposes port `8000` and includes a healthcheck against `/health`.
+
+### Docker Compose (homelab)
+
+`docker-compose.yml` runs the service behind Traefik on the external `homelab-network`:
+
+```bash
+docker compose up -d --build
+```
+
+It reads configuration from `.env`, routes `rld-lab.abdulrosyid.my.id`, and limits the container to 512 MB RAM / 1 CPU.
 
 ### Railway
 
 `railway.toml` downloads `$MODEL_URL` to `MobileNetV2_RiceLeaf.onnx` during the build and starts Uvicorn on `$PORT`.
 
-Required Railway variables: `API_KEY`, `MODEL_URL`, and any database/Gemini/upload variables you use.
+Required Railway variables: `API_KEY`, `MODEL_URL`, PostgreSQL (`DB_*`), MinIO (`MINIO_*`), and any Gemini/upload variables you use.
 
 ## Database
 
 The service expects two existing tables. There are no migrations in this repository.
 
-- `users` — `id`, `google_id`, `email`, `name`
-- `history_prediksi` — `id`, `user_id`, `image_name`, `predicted_class`, `confidence`, `all_probabilities`, `feedback`, `alamat`, `created_at`
+- `users` — `id`, `google_id`, `email`, `name`, `alamat`, `latitude`, `longitude`
+- `history_prediksi` — `id`, `user_id`, `image_name`, `predicted_class`, `confidence`, `all_probabilities`, `feedback`, `alamat`, `latitude`, `longitude`, `created_at`
 
-The following DDL is an **example** based on the columns used by the code. Adjust types and constraints to match your environment.
+The following PostgreSQL DDL is an **example** based on the columns used by the code. Adjust types and constraints to match your environment.
 
 ```sql
 CREATE TABLE users (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    google_id VARCHAR(255) NOT NULL,
-    email VARCHAR(255) NOT NULL,
+    id SERIAL PRIMARY KEY,
+    google_id VARCHAR(255) NOT NULL UNIQUE,
+    email VARCHAR(255) NOT NULL UNIQUE,
     name VARCHAR(255) NOT NULL,
-    UNIQUE KEY uq_users_email (email),
-    UNIQUE KEY uq_users_google_id (google_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    alamat VARCHAR(500),
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION
+);
 
 CREATE TABLE history_prediksi (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    user_id INT NOT NULL,
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users (id),
     image_name VARCHAR(255) NOT NULL,
     predicted_class VARCHAR(50) NOT NULL,
-    confidence DOUBLE NOT NULL,
-    all_probabilities JSON NOT NULL,
+    confidence DOUBLE PRECISION NOT NULL,
+    all_probabilities JSONB NOT NULL,
     feedback TEXT,
-    alamat VARCHAR(500) NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_history_user FOREIGN KEY (user_id) REFERENCES users (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    alamat VARCHAR(500),
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 ```
+
+`get_or_create_user` uses `ON CONFLICT (email) DO NOTHING`, so a unique constraint on `users.email` is required.
 
 ## Authentication
 
@@ -212,7 +236,7 @@ Public endpoints: `/`, `/health`, `/ready`, `/metrics`, and the interactive docs
 
 ### `GET /`
 
-Public liveness-style root endpoint.
+Public root endpoint.
 
 ```json
 {"message": "PadiCare AI BFF is Running"}
@@ -228,7 +252,7 @@ Public liveness probe. Always returns `200` while the process is running.
 
 ### `GET /ready`
 
-Public readiness probe. Checks that the model is loaded and the database responds to `SELECT 1`.
+Public readiness probe. Checks that the model is loaded and PostgreSQL responds to `SELECT 1`.
 
 Success (`200`):
 
@@ -273,6 +297,8 @@ Protected. Accepts `multipart/form-data`.
 | `email` | string | Yes | Valid email address |
 | `name` | string | Yes | 1–255 characters |
 | `alamat` | string | No | Max 500 characters |
+| `latitude` | float | No | Location latitude |
+| `longitude` | float | No | Location longitude |
 
 Validation order:
 
@@ -290,7 +316,9 @@ curl -X POST http://127.0.0.1:8000/predict \
   -F "google_id=google-123" \
   -F "email=petani@example.com" \
   -F "name=Pak Tani" \
-  -F "alamat=Sleman"
+  -F "alamat=Sleman" \
+  -F "latitude=-7.7956" \
+  -F "longitude=110.3695"
 ```
 
 Success response (`200`):
@@ -305,17 +333,19 @@ Success response (`200`):
     "leaf_blast": 91.5,
     "rice_hispa": 2.0,
     "sheath_blight": 1.5,
-    "tungro": 1.0
+    "tungro": 1.0,
+    "unknown": 0.0
   },
   "feedback": "1. Penyebab ...\n2. Gejala Utama ...\n3. Solusi Teknis ...",
-  "image_url": "https://storage.example.com/uploads/leaf.png"
+  "image_url": "https://storage.example.com/rld-storage/abc123.png"
 }
 ```
 
 Notes:
 
+- If the model returns `unknown`, the API returns early with a fixed message and does **not** create a user or save history.
 - `feedback` comes from Gemini. For `healthy`, a constant message is returned. If Gemini is unavailable, a fallback message is returned instead.
-- `image_url` is `STORAGE_BASE_URL` + the uploaded filename.
+- `image_url` is `STORAGE_BASE_URL` + the uploaded object name.
 - Upload and history-save failures are logged but do not fail the request.
 
 ### `GET /history`
@@ -324,12 +354,12 @@ Protected. Returns prediction history, newest first.
 
 | Query | Type | Required | Description |
 | --- | --- | --- | --- |
-| `user_id` | integer | No | Filter by user. Must be greater than `0`. |
+| `user_id` | integer | No | Filter by Google ID (compared against `users.google_id`). |
 
 Example request:
 
 ```bash
-curl "http://127.0.0.1:8000/history?user_id=7" \
+curl "http://127.0.0.1:8000/history?user_id=1234567890" \
   -H "X-API-Key: $API_KEY"
 ```
 
@@ -341,15 +371,64 @@ Success response (`200`):
     "id": 1,
     "user_id": 7,
     "user_name": "Pak Tani",
-    "image_url": "https://storage.example.com/uploads/leaf.png",
+    "image_url": "https://storage.example.com/rld-storage/abc123.png",
     "predicted_class": "leaf_blast",
     "confidence": 91.5,
     "feedback": "Saran teknis.",
     "alamat": "Sleman",
+    "latitude": -7.7956,
+    "longitude": 110.3695,
     "created_at": "2026-01-02 03:04:05"
   }
 ]
 ```
+
+### `POST /auth`
+
+Protected. Creates or fetches a user, then returns their profile. Accepts `multipart/form-data` or form fields.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `google_id` | string | Yes |
+| `email` | string | Yes |
+| `name` | string | Yes |
+
+Response (`200`):
+
+```json
+{
+  "id": 7,
+  "name": "Pak Tani",
+  "email": "petani@example.com",
+  "alamat": null,
+  "latitude": null,
+  "longitude": null
+}
+```
+
+### `GET /profile`
+
+Protected. Requires query `google_id`.
+
+```bash
+curl "http://127.0.0.1:8000/profile?google_id=google-123" \
+  -H "X-API-Key: $API_KEY"
+```
+
+Returns the same profile shape as `/auth`. Returns `404` when the user does not exist.
+
+### `POST /profile`
+
+Protected. Updates profile fields. Accepts form fields.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `google_id` | string | Yes |
+| `alamat` | string | No |
+| `latitude` | float | No |
+| `longitude` | float | No |
+
+Returns the updated profile. Returns `404` when the user does not exist.
 
 ## Error Format
 
@@ -382,11 +461,12 @@ Validation errors (`422`) use FastAPI's standard `detail` list:
 | --- | --- |
 | `400` | Empty or corrupt image |
 | `401` | Missing or invalid API key |
+| `404` | User not found (profile endpoints) |
 | `413` | Image exceeds `MAX_UPLOAD_BYTES` |
 | `415` | Unsupported image MIME type |
 | `422` | Invalid form fields or query parameters |
 | `429` | Rate limit exceeded |
-| `500` | Model inference, user creation, or history fetch failure |
+| `500` | Model inference, user creation, profile, or history failure |
 
 ## Rate Limiting
 
@@ -439,9 +519,9 @@ Run a single test:
 .venv/bin/python -m pytest tests/test_predict.py::test_predict_success
 ```
 
-The tests mock the model, Gemini, MySQL, and cPanel upload. No model file, database, or API key for external services is required. `tests/conftest.py` sets `PRELOAD_MODEL=false`.
+The tests mock the model, Gemini, PostgreSQL, and MinIO. No model file, database, or external API key is required. `tests/conftest.py` sets `PRELOAD_MODEL=false`.
 
-Covered areas: authentication, form/image validation, prediction success and failure paths, non-fatal upload/DB failures, history mapping/filtering, rate limiting, observability headers, and settings validation.
+Covered areas: authentication, form/image validation, prediction success and failure paths, unknown-class handling, non-fatal upload/DB failures, history mapping/filtering, profile endpoints, rate limiting, observability headers, and settings validation.
 
 ## Model Details
 
@@ -455,6 +535,7 @@ Covered areas: authentication, form/image validation, prediction success and fai
   - `rice_hispa`
   - `sheath_blight`
   - `tungro`
+  - `unknown`
 - If `MODEL_PATH` is missing and `MODEL_URL` is set, the model is downloaded at startup.
 
 Do not commit model binaries. `*.onnx`, `*.keras`, and `*.h5` are gitignored.
@@ -466,11 +547,12 @@ Do not commit model binaries. `*.onnx`, `*.keras`, and `*.h5` are gitignored.
 | App fails at import with a validation error | `API_KEY` is missing. Set it in `.env` or the environment. |
 | `401` on protected endpoints | Send the correct `X-API-Key` header. |
 | `/ready` returns `503` with `model: false` | Model is not loaded. Check `MODEL_PATH`/`MODEL_URL` or set `PRELOAD_MODEL=true`. |
-| `/ready` returns `503` with `database: false` | Database is unreachable or `DB_*` is incomplete. |
+| `/ready` returns `503` with `database: false` | PostgreSQL is unreachable or `DB_*` is incomplete. |
 | Prediction returns `500` | Model inference or user creation failed. Check logs by request ID. |
 | `429 Too Many Requests` | Rate limit exceeded. Wait for `Retry-After` seconds or raise `RATE_LIMIT_REQUESTS`. |
 | Gemini advice is always the fallback message | `GEMINI_API_KEY` is missing or the Gemini request failed. |
-| `image_url` points to the original filename | cPanel upload failed or `CPANEL_UPLOAD_URL` is empty. |
+| `image_url` points to a generated filename but the image 404s | MinIO upload failed. Check `MINIO_*`, bucket existence, and network access. |
+| `/profile` returns `404` | The `google_id` has not been created yet; call `POST /auth` first. |
 
 ## Limitations
 

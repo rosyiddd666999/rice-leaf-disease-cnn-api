@@ -2,7 +2,8 @@ import json
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
-import mysql.connector
+import psycopg2
+import psycopg2.extras
 
 from config import get_settings
 
@@ -11,9 +12,10 @@ def _require_db_settings() -> dict:
     settings = get_settings()
     values = {
         "host": settings.db_host,
+        "port": settings.db_port,
         "user": settings.db_user,
         "password": settings.db_password,
-        "database": settings.db_name,
+        "dbname": settings.db_name,
     }
     missing = [key.upper() for key, value in values.items() if not value]
     if missing:
@@ -22,9 +24,9 @@ def _require_db_settings() -> dict:
 
 
 @contextmanager
-def _connection() -> Iterator[mysql.connector.MySQLConnection]:
+def _connection() -> Iterator["psycopg2.extensions.connection"]:
     settings = get_settings()
-    conn = mysql.connector.connect(
+    conn = psycopg2.connect(
         **_require_db_settings(),
         connect_timeout=settings.db_connect_timeout,
     )
@@ -47,12 +49,13 @@ def ping() -> bool:
 
 def get_or_create_user(google_id: str, email: str, name: str) -> int:
     with _connection() as conn:
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         try:
             cursor.execute(
                 """
-                INSERT IGNORE INTO users (google_id, email, name)
+                INSERT INTO users (google_id, email, name)
                 VALUES (%s, %s, %s)
+                ON CONFLICT (email) DO NOTHING
                 """,
                 (google_id, email, name),
             )
@@ -73,13 +76,15 @@ def save_prediction(
     result: dict,
     feedback: str,
     alamat: Optional[str] = None,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
 ) -> None:
     with _connection() as conn:
         cursor = conn.cursor()
         try:
             query = """INSERT INTO history_prediksi
-                       (user_id, image_name, predicted_class, confidence, all_probabilities, feedback, alamat)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s)"""
+                       (user_id, image_name, predicted_class, confidence, all_probabilities, feedback, alamat, latitude, longitude)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"""
             cursor.execute(
                 query,
                 (
@@ -90,6 +95,8 @@ def save_prediction(
                     json.dumps(result["all_probabilities"]),
                     feedback,
                     alamat,
+                    latitude,
+                    longitude,
                 ),
             )
             conn.commit()
@@ -99,7 +106,7 @@ def save_prediction(
 
 def fetch_history_by_user(user_id: Optional[int] = None) -> list[dict]:
     with _connection() as conn:
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         try:
             query = """
                 SELECT h.*, u.name as user_name
@@ -107,13 +114,53 @@ def fetch_history_by_user(user_id: Optional[int] = None) -> list[dict]:
                 JOIN users u ON h.user_id = u.id
             """
             if user_id:
-                query += " WHERE h.user_id = %s"
-                query += " ORDER BY h.created_at DESC"
-                cursor.execute(query, (user_id,))
+                query += " WHERE u.google_id = %s ORDER BY h.created_at DESC"
+                cursor.execute(query, (str(user_id),))
             else:
                 query += " ORDER BY h.created_at DESC"
                 cursor.execute(query)
 
             return cursor.fetchall()
+        finally:
+            cursor.close()
+
+
+def get_user_profile(google_id: str) -> Optional[dict]:
+    with _connection() as conn:
+        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        try:
+            cursor.execute(
+                """
+                SELECT id, name, email, alamat, latitude, longitude
+                FROM users
+                WHERE google_id = %s
+                """,
+                (google_id,),
+            )
+            return cursor.fetchone()
+        finally:
+            cursor.close()
+
+
+def update_user_profile(
+    google_id: str,
+    alamat: Optional[str] = None,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+) -> Optional[dict]:
+    with _connection() as conn:
+        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        try:
+            cursor.execute(
+                """
+                UPDATE users
+                SET alamat = %s, latitude = %s, longitude = %s
+                WHERE google_id = %s
+                RETURNING id, name, email, alamat, latitude, longitude
+                """,
+                (alamat, latitude, longitude, google_id),
+            )
+            conn.commit()
+            return cursor.fetchone()
         finally:
             cursor.close()
