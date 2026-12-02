@@ -71,10 +71,14 @@ Key behavior:
 │   ├── gemini_logic.py     # Gemini advice
 │   └── storage.py          # MinIO upload (AWS Signature V4)
 ├── tests/                  # pytest suite
+├── db/
+│   └── init.sql            # DDL for users and history_prediksi (self-hosted)
 ├── requirements.txt        # Runtime dependencies
 ├── requirements-dev.txt    # Runtime + test dependencies
 ├── Dockerfile
-├── docker-compose.yml
+├── .dockerignore
+├── docker-compose.yml      # homelab/Traefik
+├── docker-compose.deploy.yml # self-hosted: PostgreSQL + MinIO + Cloudflare Tunnel
 ├── railway.toml
 └── pytest.ini
 ```
@@ -176,6 +180,30 @@ docker compose up -d --build
 ```
 
 It reads configuration from `.env`, routes `rld-lab.abdulrosyid.my.id`, and limits the container to 512 MB RAM / 1 CPU.
+
+### Docker Compose (self-hosted + Cloudflare Tunnel)
+
+`docker-compose.deploy.yml` runs the full stack on a single host without Traefik:
+
+- `db` — PostgreSQL 16 with a persistent volume and `db/init.sql` applied on first start.
+- `api` — this service, reachable internally as `api:8001`.
+- `minio` — local MinIO with a persistent volume; `minio-init` creates the `rld-storage` bucket and grants public `GetObject` (listing stays private).
+- `cloudflared` — Cloudflare Tunnel sidecar using `CLOUDFLARE_TUNNEL_TOKEN`.
+
+```bash
+docker compose -f docker-compose.deploy.yml up -d --build
+```
+
+In the Cloudflare Zero Trust dashboard, map the tunnel public hostnames:
+
+| Hostname | Service |
+| --- | --- |
+| `api-rld.brancline.web.id` | `http://api:8001` |
+| `storage-rld.brancline.web.id` | `http://minio:9000` |
+
+Relevant `.env` values for this stack: `DB_HOST=db`, `MINIO_ENDPOINT=minio:9000`, `MINIO_SECURE=false`, `STORAGE_BASE_URL=https://storage-rld.brancline.web.id/rld-storage`, and `CLOUDFLARE_TUNNEL_TOKEN`.
+
+The official MinIO images are no longer publicly pullable, so the compose file uses `bitnamilegacy/minio`, which includes both `minio` and `mc`.
 
 ### Railway
 
@@ -429,6 +457,55 @@ Protected. Updates profile fields. Accepts form fields.
 | `longitude` | float | No |
 
 Returns the updated profile. Returns `404` when the user does not exist.
+
+## Mobile App (Flutter) Configuration
+
+The API is consumed by a Flutter client (Android/iOS). Only two values are required on the client:
+
+| Value | Description |
+| --- | --- |
+| `API_BASE_URL` | Public base URL, e.g. `https://api-rld.brancline.web.id` |
+| `API_KEY` | Sent in the `X-API-Key` header on every protected request |
+
+Pass them at build/run time (avoid hardcoding the key):
+
+```bash
+flutter run \
+  --dart-define=API_BASE_URL=https://api-rld.brancline.web.id \
+  --dart-define=API_KEY=sk_live_xxx
+```
+
+```dart
+const apiBaseUrl = String.fromEnvironment('API_BASE_URL');
+const apiKey = String.fromEnvironment('API_KEY');
+const headers = {'X-API-Key': apiKey};
+```
+
+No storage URL is needed on the client: `image_url` is returned as an absolute URL. If you need it manually, the base is `STORAGE_BASE_URL` (`https://storage-rld.brancline.web.id/rld-storage`).
+
+Android: add the internet permission to `android/app/src/main/AndroidManifest.xml`:
+
+```xml
+<uses-permission android:name="android.permission.INTERNET"/>
+```
+
+iOS: no extra configuration (HTTPS is allowed by default).
+
+### Client contract notes
+
+| Endpoint | Content type | Notes |
+| --- | --- | --- |
+| `POST /auth` | `application/x-www-form-urlencoded` | `google_id`, `email`, `name`. Not JSON. |
+| `POST /predict` | `multipart/form-data` | `file` plus `google_id`, `email`, `name`; optional `alamat`, `latitude`, `longitude`. |
+| `GET /profile` | query | `google_id` |
+| `POST /profile` | `application/x-www-form-urlencoded` | Replaces `alamat`, `latitude`, `longitude`; send all current values. |
+| `GET /history` | query | `user_id` must be the numeric Google ID (`sub`), not the database ID. |
+
+- Image uploads: `image/jpeg`, `image/png`, or `image/webp`, max 5 MB.
+- `predicted_class` is one of `brown_spot`, `healthy`, `leaf_blast`, `rice_hispa`, `sheath_blight`, `tungro`, `unknown`.
+- `unknown` returns `200` but does not create a user or save history.
+- Use a client timeout of about 60 seconds (inference plus Gemini advice).
+- Native Android/iOS are not subject to CORS. For Flutter Web, CORS is controlled by `CORS_ORIGINS` (default `*`).
 
 ## Error Format
 
